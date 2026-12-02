@@ -25,8 +25,8 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Soenneker.Playwrights.Crawler" Version="11.0.408" />
-        <PackageReference Include="Soenneker.Extensions.LoggerConfiguration" Version="11.0.1488" />
+        <PackageReference Include="Soenneker.Playwrights.Crawler" Version="11.0.409" />
+        <PackageReference Include="Soenneker.Extensions.LoggerConfiguration" Version="11.0.1489" />
         <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
         <PackageReference Include="Soenneker.Kiota.Util" Version="11.0.213" />
         <PackageReference Include="Soenneker.Managers.Runners" Version="11.0.2788" />
