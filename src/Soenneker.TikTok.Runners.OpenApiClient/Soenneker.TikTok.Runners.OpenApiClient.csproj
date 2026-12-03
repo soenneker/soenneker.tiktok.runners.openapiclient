@@ -26,10 +26,10 @@
 
     <ItemGroup>
         <PackageReference Include="Soenneker.Playwrights.Crawler" Version="11.0.420" />
-        <PackageReference Include="Soenneker.Extensions.LoggerConfiguration" Version="11.0.1495" />
+        <PackageReference Include="Soenneker.Extensions.LoggerConfiguration" Version="11.0.1496" />
         <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
-        <PackageReference Include="Soenneker.Kiota.Util" Version="11.0.220" />
-        <PackageReference Include="Soenneker.Managers.Runners" Version="11.0.2804" />
+        <PackageReference Include="Soenneker.Kiota.Util" Version="11.0.221" />
+        <PackageReference Include="Soenneker.Managers.Runners" Version="11.0.2805" />
         <PackageReference Include="Soenneker.OpenApi.Fixer" Version="11.0.473" />
     </ItemGroup>
 </Project>
