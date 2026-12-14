@@ -96,24 +96,33 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
         var paths = new JsonObject();
         var schemas = new JsonObject();
         var sources = new JsonArray();
-        var allTables = new Dictionary<string, List<Table>>(StringComparer.Ordinal);
+        var articles = new Dictionary<string, (List<Table> Tables, List<(string Section, string Code)> Examples)>(documents.Count, StringComparer.Ordinal);
+        var typeEvidence = new List<Table>();
         foreach ((string slug, string content) in documents)
-            allTables.Add(slug, await ReadTables(parser, content, cancellationToken));
+        {
+            using var html = await parser.ParseDocumentAsync(content, cancellationToken);
+            List<Table> tables = ReadTables(html);
+            articles.Add(slug, (tables, ReadExamples(html)));
+            typeEvidence.AddRange(tables);
+        }
+
         foreach ((string slug, string content) in documents.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            List<Table> tables = allTables[slug];
+            var (tables, examples) = articles[slug];
             Table metadata = tables.Single(t => t.Rows.Any(r => r.Length == 2 && r[0] == "HTTP URL" && r[1].StartsWith('/')));
             string path = metadata.Rows.Single(r => r[0] == "HTTP URL")[1];
             string method = metadata.Rows.Single(r => r[0] == "HTTP Method")[1].ToLowerInvariant();
-            if (!new[] { "get", "post", "put", "patch", "delete", "head", "options" }.Contains(method))
+            if (method is not ("get" or "post" or "put" or "patch" or "delete" or "head" or "options"))
                 throw new InvalidOperationException($"Unsupported HTTP method in {slug}: {method}");
-            string name = string.Concat(Regex.Matches(method + " " + path, "[A-Za-z0-9]+").Select(m => char.ToUpperInvariant(m.Value[0]) + m.Value[1..]));
+            var operationName = new StringBuilder(method.Length + path.Length);
+            operationName.Append(char.ToUpperInvariant(method[0])).Append(method.AsSpan(1));
+            foreach (ValueMatch token in Regex.EnumerateMatches(path, "[A-Za-z0-9]+"))
+                operationName.Append(char.ToUpperInvariant(path[token.Index])).Append(path.AsSpan(token.Index + 1, token.Length - 1));
+            string name = operationName.ToString();
             string url = DocsBase + slug;
             sources.Add((System.Text.Json.Nodes.JsonNode?)new JsonObject { ["url"] = url, ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content))) });
-            using var html = await parser.ParseDocumentAsync(content, cancellationToken);
-            List<(string Section, string Code)> examples = ReadExamples(html);
-            JsonObject? request = ReadContract(tables, examples, "Request", allTables.Values.SelectMany(t => t).ToList());
+            JsonObject? request = ReadContract(tables, examples, "Request", typeEvidence);
             JsonObject response = ReadContract(tables, examples, "Response", tables)
                 ?? throw new InvalidOperationException($"Missing response contract: {slug}");
             schemas.Add(name + "Response", response);
@@ -251,17 +260,16 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
         };
     }
 
-    private static async ValueTask<List<Table>> ReadTables(HtmlParser parser, string content, CancellationToken cancellationToken)
+    private static List<Table> ReadTables(IDocument html)
     {
-        using var html = await parser.ParseDocumentAsync(content, cancellationToken);
         var headings = new SortedDictionary<int, string>();
         var result = new List<Table>();
         foreach (IElement node in html.All)
         {
-            if (Regex.IsMatch(node.LocalName, "^h[1-6]$"))
+            if (node.LocalName is ['h', >= '1' and <= '6'])
             {
                 int level = node.LocalName[1] - '0';
-                foreach (int key in headings.Keys.Where(k => k >= level).ToArray()) headings.Remove(key);
+                for (int key = level; key <= 6; key++) headings.Remove(key);
                 headings.Add(level, Text(node));
             }
             if (node.LocalName != "table") continue;
@@ -269,8 +277,8 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
             var spans = new Dictionary<int, (string Text, int Remaining)>();
             foreach (IElement tr in node.QuerySelectorAll("tr").Where(n => n.ParentElement?.Closest("table") == node))
             {
-                var cells = new SortedDictionary<int, string>();
-                foreach ((int column, (string text, int remaining)) in spans.ToArray())
+                var cells = new Dictionary<int, string>();
+                foreach ((int column, (string text, int remaining)) in spans)
                 {
                     cells[column] = text;
                     if (remaining == 1) spans.Remove(column); else spans[column] = (text, remaining - 1);
@@ -281,14 +289,23 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
                     while (cells.ContainsKey(index)) index++;
                     int width = Span(cell, "colspan");
                     int height = Span(cell, "rowspan");
+                    string cellText = Text(cell);
                     for (int offset = 0; offset < width; offset++)
                     {
-                        cells.Add(index + offset, Text(cell));
-                        if (height > 1) spans.Add(index + offset, (Text(cell), height - 1));
+                        cells.Add(index + offset, cellText);
+                        if (height > 1) spans.Add(index + offset, (cellText, height - 1));
                     }
                     index += width;
                 }
-                if (cells.Count > 0) rows.Add(Enumerable.Range(0, cells.Keys.Max() + 1).Select(i => cells.GetValueOrDefault(i, "")).ToArray());
+                if (cells.Count > 0)
+                {
+                    var row = new string[cells.Keys.Max() + 1];
+                    if (row.Length != cells.Count)
+                        Array.Fill(row, string.Empty);
+                    foreach ((int column, string value) in cells)
+                        row[column] = value;
+                    rows.Add(row);
+                }
             }
             if (rows.Count > 0) result.Add(new Table(headings.Values.ToArray(), rows));
         }
