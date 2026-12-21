@@ -110,4 +110,25 @@ public sealed class TikTokOpenApiSpecBuilderTests
         catch (InvalidOperationException e) when (e.Message.Contains("Unsupported documented type", StringComparison.Ordinal)) { return; }
         throw new Exception("An unknown field type must fail generation.");
     }
+
+    [Test]
+    public async Task RestoresTrailingSlashesByMethodAndOperationId()
+    {
+        JsonObject source = JsonNode.Parse("""{"paths":{"/one/":{"get":{"operationId":"read"}},"/two/":{"post":{"operationId":"read"}}}}""")!.AsObject();
+        JsonObject fixedDocument = JsonNode.Parse("""{"paths":{"/two":{"post":{"operationId":"read"}},"/one":{"get":{"operationId":"read"}}}}""")!.AsObject();
+        JsonNode? original = fixedDocument["paths"]!["/one"];
+        TikTokOpenApiSpecBuilder.RestorePaths(source, fixedDocument);
+        await Assert.That(JsonNode.DeepEquals(source, fixedDocument)).IsTrue();
+        await Assert.That(ReferenceEquals(original, fixedDocument["paths"]!["/one/"])).IsTrue();
+    }
+
+    [Test]
+    public void RejectsAmbiguousFixedPaths()
+    {
+        JsonObject source = JsonNode.Parse("""{"paths":{"/one/":{"get":{"operationId":"read"}}}}""")!.AsObject();
+        JsonObject fixedDocument = JsonNode.Parse("""{"paths":{"/two":{"get":{"operationId":"read"}},"/one":{"get":{"operationId":"read"}}}}""")!.AsObject();
+        try { TikTokOpenApiSpecBuilder.RestorePaths(source, fixedDocument); }
+        catch (InvalidOperationException e) when (e.Message.Contains("Expected one fixed path", StringComparison.Ordinal)) { return; }
+        throw new Exception("An ambiguous endpoint must fail generation.");
+    }
 }

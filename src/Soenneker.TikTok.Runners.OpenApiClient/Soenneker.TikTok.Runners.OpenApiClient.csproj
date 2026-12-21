@@ -32,4 +32,7 @@
         <PackageReference Include="Soenneker.Managers.Runners" Version="11.0.2886" />
         <PackageReference Include="Soenneker.OpenApi.Fixer" Version="11.0.506" />
     </ItemGroup>
+    <ItemGroup>
+        <InternalsVisibleTo Include="Soenneker.TikTok.Runners.OpenApiClient.Tests" />
+    </ItemGroup>
 </Project>

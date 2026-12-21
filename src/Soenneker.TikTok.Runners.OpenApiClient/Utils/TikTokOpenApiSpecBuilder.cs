@@ -431,11 +431,17 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
     private static void ReconcileNames(JsonObject schema, JsonObject example)
     {
         if (schema["properties"] is not JsonObject properties) return;
+        var names = new Dictionary<string, string?>(example.Count, StringComparer.Ordinal);
+        foreach (var entry in example)
+        {
+            string key = entry.Key.Replace("_", "");
+            if (!names.TryAdd(key, entry.Key))
+                names[key] = null;
+        }
+
         foreach (var property in properties.ToArray())
         {
-            string[] matches = example.Select(p => p.Key).Where(k => k.Replace("_", "") == property.Key.Replace("_", "")).ToArray();
-            if (matches.Length != 1) continue;
-            string name = matches[0];
+            if (!names.TryGetValue(property.Key.Replace("_", ""), out string? name) || name is null) continue;
             if (name != property.Key)
             {
                 properties.Remove(property.Key);
@@ -447,23 +453,58 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
 
     internal static async Task FixDocument(IOpenApiFixer fixer, IFileUtil fileUtil, JsonObject document, string source, string destination, CancellationToken cancellationToken = default)
     {
-        var options = new JsonSerializerOptions { WriteIndented = true };
-        await fileUtil.Write(source, document.ToJsonString(options), cancellationToken: cancellationToken);
+        await fileUtil.WriteAtomically(source,
+            (stream, token) => new ValueTask(JsonSerializer.SerializeAsync(stream, document, AotJsonContext.Default.JsonObject, token)),
+            cancellationToken: cancellationToken);
         await fixer.Fix(source, destination, cancellationToken);
-        JsonObject fixedDocument = JsonNode.Parse(await fileUtil.Read(destination, cancellationToken: cancellationToken))!.AsObject();
+        JsonObject fixedDocument;
+        await using (var input = fileUtil.OpenRead(destination))
+        {
+            int first = input.ReadByte();
+            input.Position = 0;
+            fixedDocument = (first is 0xff or 0xfe or 0
+                ? JsonNode.Parse(await fileUtil.Read(destination, cancellationToken: cancellationToken))
+                : await JsonNode.ParseAsync(input, cancellationToken: cancellationToken))!.AsObject();
+        }
+
+        RestorePaths(document, fixedDocument);
+        await fileUtil.WriteAtomically(destination,
+            (stream, token) => new ValueTask(JsonSerializer.SerializeAsync(stream, fixedDocument, AotJsonContext.Default.JsonObject, token)),
+            cancellationToken: cancellationToken);
+    }
+
+    internal static void RestorePaths(JsonObject document, JsonObject fixedDocument)
+    {
+        JsonObject fixedPaths = fixedDocument["paths"]!.AsObject();
+        var byOperation = new Dictionary<(string Method, string Id), JsonObject?>(fixedPaths.Count);
+        foreach (var entry in fixedPaths)
+        {
+            if (entry.Value is not JsonObject pathItem) continue;
+            foreach (var method in pathItem)
+            {
+                if (method.Value is not JsonObject operation || operation["operationId"] is not JsonValue id ||
+                    !id.TryGetValue(out string? value)) continue;
+
+                if (!byOperation.TryAdd((method.Key, value), pathItem))
+                    byOperation[(method.Key, value)] = null;
+            }
+        }
+
+        int expectedCount = fixedPaths.Count;
+        // Detach the indexed path items so they can be reused under their original wire paths.
+        fixedPaths.Clear();
         var paths = new JsonObject();
         // The generic fixer strips trailing slashes; TikTok's documented wire paths must remain exact.
         foreach ((string path, JsonNode? original) in document["paths"]!.AsObject())
         {
             var operation = original!.AsObject().First(p => p.Value?["operationId"] != null);
             string operationId = operation.Value!["operationId"]!.GetValue<string>();
-            JsonNode fixedPath = fixedDocument["paths"]!.AsObject().Single(p =>
-                p.Value?[operation.Key]?["operationId"]?.GetValue<string>() == operationId).Value!;
-            paths.Add(path, fixedPath.DeepClone());
+            if (!byOperation.TryGetValue((operation.Key, operationId), out JsonObject? fixedPath) || fixedPath is null)
+                throw new InvalidOperationException($"Expected one fixed path for {operation.Key} {operationId}.");
+            paths.Add(path, fixedPath.Parent is null ? fixedPath : fixedPath.DeepClone());
         }
-        if (paths.Count != fixedDocument["paths"]!.AsObject().Count)
+        if (paths.Count != expectedCount)
             throw new InvalidOperationException("The fixer changed the endpoint inventory.");
         fixedDocument["paths"] = paths;
-        await fileUtil.Write(destination, fixedDocument.ToJsonString(options), cancellationToken: cancellationToken);
     }
 }

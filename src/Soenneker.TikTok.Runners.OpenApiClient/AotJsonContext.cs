@@ -5,6 +5,8 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace Soenneker.TikTok.Runners.OpenApiClient;
 
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(System.Text.Json.Nodes.JsonObject))]
 [JsonSerializable(typeof(string))]
 internal partial class AotJsonContext : JsonSerializerContext
 {
