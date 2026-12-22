@@ -1,3 +1,4 @@
+using Soenneker.Utils.PooledStringBuilders;
 using Soenneker.Playwrights.Crawler.Abstract;
 using Soenneker.Playwrights.Crawler.Dtos;
 using System.Collections.Concurrent;
@@ -115,11 +116,7 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
             string method = metadata.Rows.Single(r => r[0] == "HTTP Method")[1].ToLowerInvariant();
             if (method is not ("get" or "post" or "put" or "patch" or "delete" or "head" or "options"))
                 throw new InvalidOperationException($"Unsupported HTTP method in {slug}: {method}");
-            var operationName = new StringBuilder(method.Length + path.Length);
-            operationName.Append(char.ToUpperInvariant(method[0])).Append(method.AsSpan(1));
-            foreach (ValueMatch token in Regex.EnumerateMatches(path, "[A-Za-z0-9]+"))
-                operationName.Append(char.ToUpperInvariant(path[token.Index])).Append(path.AsSpan(token.Index + 1, token.Length - 1));
-            string name = operationName.ToString();
+            string name = OperationName(method, path);
             string url = DocsBase + slug;
             sources.Add((System.Text.Json.Nodes.JsonNode?)new JsonObject { ["url"] = url, ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content))) });
             JsonObject? request = ReadContract(tables, examples, "Request", typeEvidence);
@@ -321,22 +318,68 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
         return count;
     }
 
-    private static string Text(INode node)
+    private static string OperationName(string method, string path)
     {
-        var text = new StringBuilder();
-        AppendText(node, text);
-        return Regex.Replace(text.ToString(), @"\s+", " ").Trim();
+        using var name = new PooledStringBuilder(stackalloc char[128]);
+        name.Append(char.ToUpperInvariant(method[0]));
+        name.Append(method.AsSpan(1));
+
+        bool capitalize = true;
+        foreach (char c in path)
+        {
+            if (!char.IsAsciiLetterOrDigit(c))
+            {
+                capitalize = true;
+                continue;
+            }
+
+            name.Append(capitalize ? char.ToUpperInvariant(c) : c);
+            capitalize = false;
+        }
+
+        return name.ToString();
     }
 
-    private static void AppendText(INode node, StringBuilder text)
+    private static string Text(INode node)
     {
-        if (node is IText leaf) text.Append(leaf.Data);
-        else
+        var text = new PooledStringBuilder(stackalloc char[256]);
+        try
         {
-            text.Append(' ');
-            foreach (INode child in node.ChildNodes) AppendText(child, text);
-            text.Append(' ');
+            bool space = false;
+            AppendText(node, ref text, ref space);
+            return text.ToString();
         }
+        finally
+        {
+            text.Dispose();
+        }
+    }
+
+    private static void AppendText(INode node, ref PooledStringBuilder text, ref bool space)
+    {
+        if (node is IText leaf)
+        {
+            foreach (char c in leaf.Data)
+            {
+                if (char.IsWhiteSpace(c))
+                {
+                    space = true;
+                    continue;
+                }
+
+                if (space && text.Length != 0)
+                    text.Append(' ');
+                text.Append(c);
+                space = false;
+            }
+
+            return;
+        }
+
+        space = true;
+        foreach (INode child in node.ChildNodes)
+            AppendText(child, ref text, ref space);
+        space = true;
     }
 
     private static bool IsFieldTable(Table table) => table.Rows[0].Contains("Type") && table.Rows[0].Contains("Description");
@@ -347,7 +390,13 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
         string section = "";
         foreach (IElement element in html.All)
         {
-            if (Regex.IsMatch(element.LocalName, "^h[1-6]$") && Text(element) is "Request" or "Response") section = Text(element);
+            if (element.LocalName is ['h', >= '1' and <= '6'])
+            {
+                string heading = Text(element);
+                if (heading is "Request" or "Response")
+                    section = heading;
+            }
+
             if (element.LocalName == "pre") result.Add((section, element.TextContent));
         }
         return result;
