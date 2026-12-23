@@ -6,7 +6,6 @@ using Soenneker.Utils.Dotnet.Abstract;
 using Soenneker.Utils.Environment;
 using System;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Soenneker.Extensions.ValueTask;
@@ -22,8 +21,6 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 {
     private static readonly Action<ILogger, string, Exception?> _fileDeleted =
         LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted file: {FilePath}");
-    private static readonly Action<ILogger, string, Exception?> _directoryDeleted =
-        LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted empty directory: {DirectoryPath}");
 
     private readonly ILogger<FileOperationsUtil> _logger;
     private readonly IGitUtil _gitUtil;
@@ -100,25 +97,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             }
 
             // Delete all empty subdirectories
-            List<string> dirs = await _directoryUtil.GetAllDirectoriesRecursively(directoryPath, cancellationToken);
-            // Process children before parents without allocating LINQ sorting buffers.
-            dirs.Sort(static (left, right) => right.Length.CompareTo(left.Length));
-            foreach (string dir in dirs)
-            {
-                try
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (!System.IO.Directory.EnumerateFileSystemEntries(dir).Any())
-                    {
-                        await _directoryUtil.Delete(dir, cancellationToken);
-                        _directoryDeleted(_logger, dir, null);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to delete directory: {DirectoryPath}", dir);
-                }
-            }
+            await _directoryUtil.DeleteEmptyDirectories(directoryPath, cancellationToken);
         }
         catch (Exception ex)
         {
