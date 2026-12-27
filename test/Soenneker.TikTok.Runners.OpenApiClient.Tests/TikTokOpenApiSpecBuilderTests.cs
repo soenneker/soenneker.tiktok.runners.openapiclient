@@ -36,6 +36,31 @@ public sealed class TikTokOpenApiSpecBuilderTests
         .BuildServiceProvider();
 
     [Test]
+    public async Task Absolute_endpoint_and_query_parameters_are_preserved(CancellationToken cancellationToken)
+    {
+        await using ServiceProvider provider = Services();
+        var docs = new Dictionary<string, string>
+        {
+            ["content-posting-api-media-requirements"] = "<table><tr><td>Format</td></tr></table>",
+            ["content-posting-api-reference-send-video-file"] = "<table><tr><td>HTTP URL</td><td>The upload_url</td></tr></table>",
+            ["check"] = """
+                <table><tr><td>HTTP URL</td><td>https://open.tiktokapis.com/v2/check/</td></tr>
+                <tr><td>HTTP method</td><td>GET</td></tr></table>
+                <h2>Request</h2><h3>Query parameters</h3>
+                <table><tr><th>Field</th><th>Type</th><th>Description</th><th>Required</th></tr>
+                <tr><td>name</td><td>string</td><td>Creator name</td><td>Yes</td></tr></table>
+                <h2>Response</h2><h3>Response body</h3>
+                <table><tr><th>Field</th><th>Type</th><th>Description</th></tr>
+                <tr><td>valid</td><td>Boolean</td><td>Valid name</td></tr></table>
+                """
+        };
+        JsonObject document = await provider.GetRequiredService<TikTokOpenApiSpecBuilder>().BuildFromDocuments(docs, cancellationToken);
+        JsonNode operation = document["paths"]!["/v2/check/"]!["get"]!;
+        await Assert.That(operation["parameters"]![0]!["required"]!.GetValue<bool>()).IsTrue();
+        await Assert.That(operation["requestBody"] is null).IsTrue();
+    }
+
+    [Test]
     public async ValueTask OfficialTablesPreserveContracts(CancellationToken cancellationToken)
     {
         await using ServiceProvider provider = Services();

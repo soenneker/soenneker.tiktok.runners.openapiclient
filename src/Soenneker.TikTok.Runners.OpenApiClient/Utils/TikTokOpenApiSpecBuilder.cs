@@ -24,6 +24,7 @@ namespace Soenneker.TikTok.Runners.OpenApiClient.Utils;
 
 public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser, IPlaywrightCrawler crawler) : ITikTokOpenApiSpecBuilder
 {
+    private const string ApiOrigin = "https://open.tiktokapis.com";
     private const string DocsBase = "https://developers.tiktok.com/docs/en/";
     private sealed record Table(string[] Section, List<string[]> Rows);
 
@@ -111,9 +112,19 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
         {
             cancellationToken.ThrowIfCancellationRequested();
             var (tables, examples) = articles[slug];
-            Table metadata = tables.Single(t => t.Rows.Any(r => r.Length == 2 && r[0] == "HTTP URL" && r[1].StartsWith('/')));
+            // The reference navigation also contains media constraints and a PUT to a per-upload URL.
+            if (slug is "content-posting-api-media-requirements" or "content-posting-api-reference-send-video-file")
+                continue;
+
+            Table metadata = tables.SingleOrDefault(t => t.Rows.Any(r => r.Length == 2 && r[0] == "HTTP URL" &&
+                (r[1].StartsWith('/') || r[1].StartsWith(ApiOrigin + "/", StringComparison.OrdinalIgnoreCase))))
+                ?? throw new InvalidOperationException($"Missing endpoint metadata in {slug}.");
             string path = metadata.Rows.Single(r => r[0] == "HTTP URL")[1];
-            string method = metadata.Rows.Single(r => r[0] == "HTTP Method")[1].ToLowerInvariant();
+            if (path.StartsWith(ApiOrigin + "/", StringComparison.OrdinalIgnoreCase))
+                path = path[ApiOrigin.Length..];
+            if (!path.StartsWith('/') || path.StartsWith("//", StringComparison.Ordinal) || path.Contains('?') || path.Contains('#'))
+                throw new InvalidOperationException($"Unexpected endpoint in {slug}: {path}");
+            string method = metadata.Rows.Single(r => r[0].Equals("HTTP Method", StringComparison.OrdinalIgnoreCase))[1].ToLowerInvariant();
             if (method is not ("get" or "post" or "put" or "patch" or "delete" or "head" or "options"))
                 throw new InvalidOperationException($"Unsupported HTTP method in {slug}: {method}");
             string name = OperationName(method, path);
@@ -145,12 +156,27 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
                 ["operationId"] = name,
                 ["summary"] = name,
                 ["externalDocs"] = new JsonObject { ["url"] = url },
-                ["x-tiktok-scopes"] = metadata.Rows.FirstOrDefault(r => r.Length == 2 && r[0] == "Scope")?[1],
+                ["x-tiktok-scopes"] = metadata.Rows.FirstOrDefault(r => r.Length == 2 && r[0] is "Scope" or "Scopes")?[1],
                 ["responses"] = responses
             };
+            Table? query = tables.SingleOrDefault(t => t.Section.LastOrDefault() == "Query parameters");
+            if (query != null)
+            {
+                var parameters = new JsonArray();
+                foreach (var (key, field) in ParseFields(query, tables)["properties"]!.AsObject())
+                {
+                    parameters.Add((JsonNode)new JsonObject
+                    {
+                        ["name"] = key,
+                        ["in"] = "query",
+                        ["required"] = IsRequired(field!["x-tiktok-required"]?.ToString()),
+                        ["schema"] = field.DeepClone()
+                    });
+                }
+                operation["parameters"] = parameters;
+            }
             if (request != null)
             {
-                
                 schemas.Add(name + "Request", request);
                 operation["requestBody"] = new JsonObject
                 {
@@ -167,7 +193,7 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
             ["openapi"] = "3.0.3",
             ["info"] = new JsonObject { ["title"] = "TikTok Developer Content Posting API", ["version"] = "1.0.0",
                 ["description"] = "Derived by Soenneker from official TikTok documentation. Not an official TikTok OpenAPI release. Covers posting, draft upload, creator info and status; OAuth, Display, Research, webhooks and binary upload URLs are outside this document." },
-            ["servers"] = new JsonArray(new JsonObject { ["url"] = "https://open.tiktokapis.com" }),
+            ["servers"] = new JsonArray(new JsonObject { ["url"] = ApiOrigin }),
             ["security"] = new JsonArray(new JsonObject { ["BearerAuth"] = new JsonArray() }),
             ["paths"] = paths,
             ["components"] = new JsonObject { ["schemas"] = schemas, ["securitySchemes"] = new JsonObject
@@ -193,6 +219,9 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
         }
     }
 
+    private static bool IsRequired(string? value) =>
+        string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase);
+
     private static JsonObject ParseFields(Table table, List<Table> tables, HashSet<string>? resolving = null)
     {
         string[] header = table.Rows[0];
@@ -211,7 +240,7 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
             JsonObject schema = TypeSchema(row[typeIndex], tables, resolving);
             schema["description"] = row[descriptionIndex];
             string required = requiredIndex < 0 ? "" : row[requiredIndex];
-            bool unconditional = required.Equals("true", StringComparison.OrdinalIgnoreCase) && !Regex.IsMatch(row[descriptionIndex], "only works|only required|required when", RegexOptions.IgnoreCase);
+            bool unconditional = IsRequired(required) && !Regex.IsMatch(row[descriptionIndex], "only works|only required|required when", RegexOptions.IgnoreCase);
             if (required.Length > 0) schema["x-tiktok-required"] = required;
             JsonObject parent = result;
             if (nested)
@@ -405,7 +434,8 @@ public sealed class TikTokOpenApiSpecBuilder(IAngleSharpParser angleSharpParser,
     private static JsonObject? ReadContract(List<Table> tables, List<(string Section, string Code)> examples, string section, List<Table> typeEvidence)
     {
         Table? fields = tables.SingleOrDefault(t => IsFieldTable(t) &&
-            (t.Section.LastOrDefault() == section || section == "Request" && t.Section.LastOrDefault() == "Body"));
+            (t.Section.LastOrDefault() == section || t.Section.LastOrDefault() == section + " body" ||
+             t.Section.LastOrDefault() == "Body" && t.Section.Contains(section)));
         JsonObject? result = fields == null ? null : ParseFields(fields, tables);
         bool hasBodyExample = false;
         foreach (var example in examples.Where(e => e.Section == section))
